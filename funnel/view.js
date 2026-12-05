@@ -13,6 +13,68 @@ function row(parent,label,num,den,note,target){
  if(valid&&den&&target!=null){status=den<20?'Effectif inférieur à 20 · comparaison suspendue':num/den>=target?'Objectif interne atteint':'Sous l’objectif interne';r.className+=' '+(den<20?'neutral':num/den>=target?'good':'attention');}
  r.append(make('p',[note,status].filter(Boolean).join(' · '),'meta'));parent.append(r);
 }
+function journeyGraphic(d) {
+  const figure = make('figure', null, 'journey');
+  const totals = d.onboarding_funnel?.totals || {};
+  const activity = d.activation_24h || {};
+  const premium = d.premium_funnel || {};
+  const verified = premium.verified_payment_linkage || {};
+  const opening = d.new_first_launch_observed;
+  figure.append(make('h2','De l’ouverture à la première activité'));
+  figure.append(make('figcaption','Largeur = part observée dans la population indiquée sur chaque ligne.'));
+  function band(parent, label, value, base, denominator, color, initial = false) {
+    const item = make('div',null,'band');
+    const valid = count(value) && count(base) && base > 0 && value <= base;
+    const lane = make('div',null,'lane');
+    if (valid) {
+      const fill = make('i');
+      fill.style.width = (100 * value / base) + '%';
+      fill.style.backgroundColor = color;
+      lane.append(fill);
+    }
+    lane.setAttribute('aria-hidden','true');
+    const legend = make('div',null,'legend');
+    legend.append(make('b',label),make('small',count(base)?denominator+' · '+base:denominator));
+    const result = make('div',null,'ratio');
+    result.append(make('b',initial && count(value)?String(value):valid?pct(value/base):'—'));
+    if (!initial) result.append(make('small',valid?value+' sur '+base:base===0?'Aucune base éligible':'Indisponible'));
+    item.append(legend,lane,result);parent.append(item);
+  }
+  band(figure,'Première ouverture',opening,opening,'Installations nouvelles','#90dcca',true);
+  band(figure,'Accueil terminé',totals.completed,totals.observed,'Parcours d’accueil','#96c8f8');
+  band(figure,'Activité dans les 24 h',activity.activated,activity.mature,'Installations matures','#ac9aee');
+  const notices = make('div',null,'notices');
+  if (count(totals.completed) && count(totals.observed) && totals.observed>0) {
+    const assessed = totals.observed>=20;
+    const low = assessed && totals.completed/totals.observed<.70;
+    notices.append(make('span',assessed?(low?'↓ Accueil sous la cible de 70 %':'✓ Cible d’accueil de 70 % atteinte'):'Accueil · effectif inférieur à 20',low?'notice low':'notice'));
+  }
+  const stalled = (Array.isArray(d.onboarding_funnel?.steps)?d.onboarding_funnel.steps:[])
+    .filter(x=>count(x.no_continuation_30m)&&x.no_continuation_30m>0)
+    .sort((x,y)=>y.no_continuation_30m-x.no_continuation_30m)[0];
+  if(stalled) {
+    const labels={welcome:'Bienvenue',goal:'Objectif',benefits:'Bénéfices',evolution:'Progression',reminder:'Rappel'};
+    notices.append(make('span','⚑ '+(labels[stalled.step_id]||stalled.step_id)+' · '+stalled.no_continuation_30m+' sans suite à 30 min','notice low'));
+  }
+  figure.append(notices);
+  const branches=make('div',null,'branches');
+  const returns=make('div',null,'branch'), sales=make('div',null,'branch sale');
+  returns.append(make('h3','↳ Retour dans l’app'));
+  const days=make('div',null,'days');
+  for (const n of [1,7,30]) {
+    const m=d.retention?.['d'+n]||{}, cell=make('div',null,'day');
+    const eligible=count(m.eligible)&&m.eligible>0&&count(m.returned)&&m.returned<=m.eligible;
+    cell.append(make('small','J'+n),make('b',eligible?pct(m.returned/m.eligible):'—'),make('small',eligible?m.returned+'/'+m.eligible:m.pending>0?'En attente':'Sans base'));
+    days.append(cell);
+  }
+  returns.append(days);
+  sales.append(make('h3','↳ Parcours Premium facultatif'));
+  band(sales,'Paywall → checkout',premium.paywall_views_with_checkout,premium.paywall_views,'Vues distinctes','#efb988');
+  sales.append(make('small',verified.status==='OBSERVED'?'Essais confirmés : '+(verified.trial_checkouts??'—')+' · Achats payés : '+(verified.paid_checkouts??'—'):'Essais et achats · liaison indisponible'));
+  branches.append(returns,sales);figure.append(branches);return figure;
+}
+
+
 function render(d){
  const host=el('result');host.replaceChildren();el('dates').textContent='';
  if(!d||typeof d!=='object'||!['OBSERVED','NO_OBSERVATIONS'].includes(d.status)){
@@ -28,7 +90,7 @@ function render(d){
  priority.append(make('p',stops.length?'Accueil · '+step(stops[0])+' concentre le plus de parcours sans suite depuis 30 min ('+stops[0].no_continuation_30m+').':'Accueil · aucun arrêt de 30 min localisable sur les étapes disponibles.'));
  const j=d.retention?.d7;
  if(count(j?.eligible))priority.append(make('p',j.eligible?'Retour à J7 · '+j.returned+' installations revenues sur '+j.eligible+' arrivées à maturité.':'Retour à J7 · aucune cohorte arrivée à maturité.'));
- host.append(priority);
+ host.append(journeyGraphic(d),priority);
  const s=box('Accueil et première activité');s.append(make('p',(count(d.new_first_launch_observed)?d.new_first_launch_observed:'—')+' premières ouvertures locales observées. Une réinstallation peut ouvrir un nouveau parcours.'));
  row(s,'Onboarding terminé',t.completed,t.observed,'Par installation et version d’accueil · objectif interne 70 %'+(count(t.no_continuation_30m)?' · '+t.no_continuation_30m+' sans suite depuis 30 min':''),.70);
  if(steps.length){const details=make('details');details.append(make('summary','Voir les étapes de l’accueil'));for(const x of [...steps].sort((x,y)=>String(x.onboarding_version).localeCompare(String(y.onboarding_version))||x.step_index-y.step_index)){row(details,step(x),x.continued,x.reached,'Ont continué parmi les parcours ayant atteint cette étape · '+(x.no_continuation_30m??'—')+' sans suite depuis 30 min');}s.append(details);}
